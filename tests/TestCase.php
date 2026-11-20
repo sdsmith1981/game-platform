@@ -34,8 +34,14 @@ abstract class TestCase extends Orchestra
         $app['config']->set('billing.products', [
             'day' => ['name' => '24 hours of play-time', 'description' => 'A day.', 'price' => 100, 'seconds' => 24 * 3600],
             'month' => ['name' => '30 days of play-time', 'description' => 'A month.', 'price' => 1000, 'seconds' => 30 * 24 * 3600],
+            'full_game' => ['name' => 'The full game', 'description' => 'Everything, for good.', 'price' => 299, 'unlocks' => true, 'google_play_id' => 'full_game'],
         ]);
         $app['config']->set('legal.terms_version', '2026-10-01');
+        $app['config']->set('services.google_play', [
+            'package_name' => 'com.example.game',
+            'credentials' => null,
+            'notifications_secret' => 'rtdn-secret',
+        ]);
 
         foreach (['google', 'facebook', 'github'] as $provider) {
             $app['config']->set("services.{$provider}", [

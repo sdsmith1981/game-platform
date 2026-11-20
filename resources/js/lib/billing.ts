@@ -5,6 +5,9 @@ export interface PlayTimeStatus {
     free?: boolean;
     unlimited: boolean;
     unlimitedUntil: string | null;
+    /** Owns the full game: plays without limit, for good. */
+    fullGame: boolean;
+    fullGameAt: string | null;
     remainingSeconds: number;
     usedSeconds: number;
     freeSeconds: number;
@@ -18,6 +21,10 @@ export interface Product {
     name: string;
     description: string;
     price: number;
+    /** Unlocks the full game, rather than adding play-time. */
+    unlocks: boolean;
+    /** Its id in Play Console, for buying it in the Android app. */
+    googlePlayId: string | null;
 }
 
 export function pounds(pence: number): string {

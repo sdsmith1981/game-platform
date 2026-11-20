@@ -15,8 +15,9 @@ use Throwable;
  * How much a player may still play: the free allowance plus what they've bought,
  * less what they've used.
  *
- * Everything on sale adds play-time. Anyone still holding an old unlimited pass
- * (`unlimited_until`) plays without using play-time until it ends.
+ * A product either adds play-time (`seconds`) or unlocks the full game for good
+ * (`unlocks`). A player who owns the full game, or still holds an old unlimited pass
+ * (`unlimited_until`) that hasn't ended, plays without using play-time.
  */
 final class PlayTime
 {
@@ -30,7 +31,12 @@ final class PlayTime
 
     public static function isUnlimited(Player $player): bool
     {
-        return $player->unlimitedUntil()?->isFuture() ?? false;
+        return self::ownsFullGame($player) || ($player->unlimitedUntil()?->isFuture() ?? false);
+    }
+
+    public static function ownsFullGame(Player $player): bool
+    {
+        return $player->fullGameAt() !== null;
     }
 
     /** Seconds of play-time left, ignoring any old unlimited pass. */
@@ -40,12 +46,12 @@ final class PlayTime
     }
 
     /**
-     * Offline play is for players who have bought play-time (or held the old unlimited
-     * pass). Time played offline isn't counted.
+     * Offline play is for players who have bought something (play-time or the full game,
+     * or held the old unlimited pass). Time played offline isn't counted.
      */
     public static function canPlayOffline(Player $player): bool
     {
-        return $player->playSecondsBought() > 0 || $player->unlimitedUntil() !== null;
+        return self::ownsFullGame($player) || $player->playSecondsBought() > 0 || $player->unlimitedUntil() !== null;
     }
 
     public static function canPlay(Player $player): bool
@@ -57,7 +63,7 @@ final class PlayTime
      * What the game and the billing page show. `free` is true while what's being played
      * uses no play-time (see FreePlay), so it can be played whatever is left.
      *
-     * @return array{canPlay: bool, free: bool, unlimited: bool, unlimitedUntil: string|null, remainingSeconds: int, usedSeconds: int, freeSeconds: int, warnSeconds: int, heartbeatSeconds: int}
+     * @return array{canPlay: bool, free: bool, unlimited: bool, unlimitedUntil: string|null, fullGame: bool, fullGameAt: string|null, remainingSeconds: int, usedSeconds: int, freeSeconds: int, warnSeconds: int, heartbeatSeconds: int}
      */
     public static function status(Player $player, bool $free = false): array
     {
@@ -67,7 +73,9 @@ final class PlayTime
             'canPlay' => $free || self::canPlay($player),
             'free' => $free,
             'unlimited' => $unlimited,
-            'unlimitedUntil' => $unlimited ? $player->unlimitedUntil()?->toIso8601String() : null,
+            'unlimitedUntil' => $unlimited && ! self::ownsFullGame($player) ? $player->unlimitedUntil()?->toIso8601String() : null,
+            'fullGame' => self::ownsFullGame($player),
+            'fullGameAt' => $player->fullGameAt()?->toIso8601String(),
             'remainingSeconds' => self::remaining($player),
             'usedSeconds' => $player->playSecondsUsed(),
             'freeSeconds' => Config::integer('billing.free_seconds'),
@@ -129,7 +137,13 @@ final class PlayTime
 
             $first = ! $player->purchases()->where('status', Purchase::PAID)->exists();
             $usedSeconds = $player->playSecondsUsed();
-            $player->setAttribute('play_seconds_bought', $player->playSecondsBought() + (int) $product['seconds']);
+            if ((bool) ($product['unlocks'] ?? false)) {
+                if ($player->fullGameAt() === null) {
+                    $player->setAttribute('full_game_at', now());
+                }
+            } else {
+                $player->setAttribute('play_seconds_bought', $player->playSecondsBought() + (int) ($product['seconds'] ?? 0));
+            }
             $player->save();
 
             $locked->update(['status' => Purchase::PAID, 'paid_at' => now()]);
@@ -152,9 +166,47 @@ final class PlayTime
     }
 
     /**
-     * What's on sale, for buying forms.
+     * Take back what a paid purchase gave, once (a refund or a chargeback): the full game,
+     * unless another paid purchase also unlocks it, or the play-time it added.
+     */
+    public static function revoke(Purchase $purchase): bool
+    {
+        return DB::transaction(function () use ($purchase): bool {
+            /** @var Purchase $locked */
+            $locked = Purchase::query()->lockForUpdate()->findOrFail($purchase->id);
+            if ($locked->status !== Purchase::PAID) {
+                return false;
+            }
+
+            $player = Platform::userModel()::query()->lockForUpdate()->findOrFail($locked->user_id);
+            if (! $player instanceof Player) {
+                throw new \LogicException('The user model must implement '.Player::class.'.');
+            }
+
+            $locked->update(['status' => Purchase::REFUNDED, 'refunded_at' => now()]);
+
+            if ($locked->unlocks()) {
+                $stillOwned = $player->purchases()->where('status', Purchase::PAID)->get()
+                    ->contains(fn (Purchase $p): bool => $p->unlocks());
+                if (! $stillOwned) {
+                    $player->setAttribute('full_game_at', null);
+                }
+            } else {
+                $seconds = (int) Config::get("billing.products.{$locked->product}.seconds", 0);
+                $player->setAttribute('play_seconds_bought', max(0, $player->playSecondsBought() - $seconds));
+            }
+            $player->save();
+            $purchase->refresh();
+
+            return true;
+        });
+    }
+
+    /**
+     * What's on sale, for buying forms. `googlePlayId` is the product's id in Play Console,
+     * for buying it in the Android app.
      *
-     * @return list<array{id: string, name: string, description: string, price: int}>
+     * @return list<array{id: string, name: string, description: string, price: int, unlocks: bool, googlePlayId: string|null}>
      */
     public static function products(): array
     {
@@ -166,9 +218,23 @@ final class PlayTime
                 'name' => (string) $product['name'],
                 'description' => (string) $product['description'],
                 'price' => (int) $product['price'],
+                'unlocks' => (bool) ($product['unlocks'] ?? false),
+                'googlePlayId' => isset($product['google_play_id']) ? (string) $product['google_play_id'] : null,
             ];
         }
 
         return $products;
+    }
+
+    /** The product sold in Play Console as this id, if any. */
+    public static function productForGooglePlay(string $googlePlayId): ?string
+    {
+        foreach (Config::array('billing.products') as $id => $product) {
+            if (($product['google_play_id'] ?? null) === $googlePlayId) {
+                return (string) $id;
+            }
+        }
+
+        return null;
     }
 }

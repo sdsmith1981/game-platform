@@ -294,13 +294,63 @@ test('the play-time page shows what is left, what is on sale and what was bought
         ->assertOk()
         ->assertJsonPath('component', 'billing/PlayTime')
         ->assertJsonPath('props.playTime.remainingSeconds', 7200 + 86400)
-        ->assertJsonCount(2, 'props.products')
+        ->assertJsonCount(3, 'props.products')
         ->assertJsonPath('props.purchases.0.name', '24 hours of play-time');
 });
 
 test('the products are listed for buying forms', function () {
     expect(PlayTime::products())->toBe([
-        ['id' => 'day', 'name' => '24 hours of play-time', 'description' => 'A day.', 'price' => 100],
-        ['id' => 'month', 'name' => '30 days of play-time', 'description' => 'A month.', 'price' => 1000],
+        ['id' => 'day', 'name' => '24 hours of play-time', 'description' => 'A day.', 'price' => 100, 'unlocks' => false, 'googlePlayId' => null],
+        ['id' => 'month', 'name' => '30 days of play-time', 'description' => 'A month.', 'price' => 1000, 'unlocks' => false, 'googlePlayId' => null],
+        ['id' => 'full_game', 'name' => 'The full game', 'description' => 'Everything, for good.', 'price' => 299, 'unlocks' => true, 'googlePlayId' => 'full_game'],
     ]);
+});
+
+test('the full game unlocks play for good, once', function () {
+    Event::fake([PurchaseFulfilled::class]);
+    $this->freezeTime();
+    $user = player(['play_seconds_used' => 7200, 'last_played_at' => now()]);
+    $purchase = purchase($user, 'full_game');
+
+    expect(PlayTime::fulfil($purchase))->toBeTrue()
+        ->and(PlayTime::fulfil($purchase))->toBeFalse();
+
+    $user->refresh();
+    expect(PlayTime::canPlay($user))->toBeTrue()
+        ->and(PlayTime::ownsFullGame($user))->toBeTrue()
+        ->and(PlayTime::canPlayOffline($user))->toBeTrue()
+        ->and($user->play_seconds_bought)->toBe(0)
+        ->and(PlayTime::status($user))->toMatchArray(['unlimited' => true, 'fullGame' => true, 'unlimitedUntil' => null]);
+
+    $this->travel(60)->seconds();
+    PlayTime::record($user, false);
+    $this->travel(400)->days();
+    expect($user->refresh()->play_seconds_used)->toBe(7200)
+        ->and(PlayTime::canPlay($user))->toBeTrue();
+});
+
+test('a refund takes back the full game, unless another purchase also unlocks it', function () {
+    $user = player();
+    $first = purchase($user, 'full_game', 'cs_a');
+    $second = purchase($user, 'full_game', 'cs_b');
+    PlayTime::fulfil($first);
+    PlayTime::fulfil($second);
+
+    expect(PlayTime::revoke($first))->toBeTrue()
+        ->and(PlayTime::revoke($first))->toBeFalse()
+        ->and(PlayTime::ownsFullGame($user->refresh()))->toBeTrue();
+
+    PlayTime::revoke($second);
+    expect(PlayTime::ownsFullGame($user->refresh()))->toBeFalse()
+        ->and($second->refresh()->status)->toBe(Purchase::REFUNDED)
+        ->and($second->refunded_at)->not->toBeNull();
+});
+
+test('a refund of play-time takes the time back', function () {
+    $user = player();
+    $purchase = purchase($user, 'day');
+    PlayTime::fulfil($purchase);
+    PlayTime::revoke($purchase);
+
+    expect($user->refresh()->play_seconds_bought)->toBe(0);
 });

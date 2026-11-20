@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * A player who plays for time: the app's user model, with HasPlayTime.
+ * A player who plays for time, or owns the full game: the app's user model, with HasPlayTime.
  */
 interface Player
 {
@@ -19,6 +19,9 @@ interface Player
 
     /** Plays without using play-time until then (the old unlimited pass). */
     public function unlimitedUntil(): ?CarbonInterface;
+
+    /** When the player bought the full game, if they have: plays without limit. */
+    public function fullGameAt(): ?CarbonInterface;
 
     /** When the game last checked in. */
     public function lastPlayedAt(): ?CarbonInterface;

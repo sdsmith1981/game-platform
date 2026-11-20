@@ -10,26 +10,38 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Support\Carbon;
 
 /**
- * A one-off payment for play-time (see config/billing.php).
+ * A one-off payment for play-time or the full game (see config/billing.php), taken by
+ * Stripe on the web or Google Play in the Android app.
  *
  * @property int $id
  * @property int $user_id
  * @property string $product
  * @property int $amount
  * @property string $currency
+ * @property string $provider
  * @property string|null $stripe_session_id
+ * @property string|null $google_purchase_token
+ * @property string|null $google_order_id
  * @property string $status
  * @property string $terms_version
  * @property Carbon|null $paid_at
+ * @property Carbon|null $refunded_at
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
-#[Fillable(['user_id', 'product', 'amount', 'currency', 'stripe_session_id', 'status', 'terms_version', 'paid_at'])]
+#[Fillable(['user_id', 'product', 'amount', 'currency', 'provider', 'stripe_session_id', 'google_purchase_token', 'google_order_id', 'status', 'terms_version', 'paid_at', 'refunded_at'])]
 class Purchase extends Model
 {
     public const string PENDING = 'pending';
 
     public const string PAID = 'paid';
+
+    /** Paid, then refunded or charged back: what it gave has been taken back. */
+    public const string REFUNDED = 'refunded';
+
+    public const string STRIPE = 'stripe';
+
+    public const string GOOGLE_PLAY = 'google_play';
 
     /**
      * @return array<string, string>
@@ -38,6 +50,7 @@ class Purchase extends Model
     {
         return [
             'paid_at' => 'datetime',
+            'refunded_at' => 'datetime',
         ];
     }
 
@@ -47,6 +60,12 @@ class Purchase extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(Platform::userModel(), 'user_id');
+    }
+
+    /** Whether it bought the full game rather than play-time. */
+    public function unlocks(): bool
+    {
+        return (bool) config("billing.products.{$this->product}.unlocks", false);
     }
 
     /** The product's name, as it was on sale. */

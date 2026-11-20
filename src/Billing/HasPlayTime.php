@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $play_seconds_bought
  * @property CarbonInterface|null $unlimited_until
  * @property CarbonInterface|null $last_played_at
+ * @property CarbonInterface|null $full_game_at
  */
 trait HasPlayTime
 {
@@ -23,6 +24,7 @@ trait HasPlayTime
             'play_seconds_bought' => 'integer',
             'unlimited_until' => 'immutable_datetime',
             'last_played_at' => 'immutable_datetime',
+            'full_game_at' => 'immutable_datetime',
         ]);
     }
 
@@ -41,6 +43,13 @@ trait HasPlayTime
         $until = $this->getAttribute('unlimited_until');
 
         return $until instanceof CarbonInterface ? $until : null;
+    }
+
+    public function fullGameAt(): ?CarbonInterface
+    {
+        $at = $this->getAttribute('full_game_at');
+
+        return $at instanceof CarbonInterface ? $at : null;
     }
 
     public function lastPlayedAt(): ?CarbonInterface

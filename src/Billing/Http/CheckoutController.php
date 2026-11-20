@@ -84,8 +84,8 @@ class CheckoutController extends Controller
 
         $paid = $purchase?->refresh()->status === Purchase::PAID;
         Inertia::flash('toast', $paid
-            ? ['type' => 'success', 'message' => 'Thank you! Your play-time has been added.']
-            : ['type' => 'info', 'message' => "Your payment is being confirmed. Your play-time will appear as soon as it's through."]);
+            ? ['type' => 'success', 'message' => $purchase->unlocks() ? 'Thank you! The full game is yours.' : 'Thank you! Your play-time has been added.']
+            : ['type' => 'info', 'message' => "Your payment is being confirmed. It'll appear as soon as it's through."]);
 
         $returnTo = $request->session()->pull('checkout_return_to');
 

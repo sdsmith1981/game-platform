@@ -33,6 +33,7 @@ class PlayTimeController extends Controller
                     'id' => $p->id,
                     'name' => $p->productName(),
                     'amount' => $p->amount,
+                    'provider' => $p->provider,
                     'paidAt' => $p->paid_at?->format('j M Y, H:i'),
                 ]),
         ]);
