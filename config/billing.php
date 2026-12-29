@@ -21,7 +21,13 @@ return [
 
     // id => name, description, price, and either seconds (play-time it adds) or
     // unlocks => true (the full game, for good). google_play_id: its id in Play Console.
+    // retired => true takes one off sale: keep it here, so payments already under way,
+    // refunds and past purchases still work.
     'products' => [],
+
+    // Purchases outlive a closed account, for the tax records, until they're this old
+    // (pruned by `model:prune --model="GamePlatform\Billing\Purchase"`).
+    'keep_records_years' => 6,
 
     // The game checks in this often while it's being played...
     'heartbeat_seconds' => 120,

@@ -29,13 +29,13 @@ class CheckoutController extends Controller
     public function store(Request $request): SymfonyResponse
     {
         $validated = $request->validate([
-            'product' => ['required', Rule::in(array_keys(Config::array('billing.products')))],
+            'product' => ['required', Rule::in(array_column(PlayTime::products(), 'id'))],
             'terms' => ['accepted'],
             'start_now' => ['accepted'],
             'return_to' => ['nullable', 'string', 'starts_with:/', 'max:200'],
         ], [
             'terms.accepted' => 'Please agree to the terms to continue.',
-            'start_now.accepted' => 'Please confirm that play-time starts straight away.',
+            'start_now.accepted' => 'Please confirm that what you buy starts straight away.',
         ]);
 
         $user = self::player($request);

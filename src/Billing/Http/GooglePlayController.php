@@ -40,9 +40,9 @@ class GooglePlayController extends Controller
         }
 
         $existing = Purchase::query()->where('google_purchase_token', $token)->first();
-        if ($existing && $existing->user_id !== $user->getKey()) {
+        if ($existing && $existing->user_id !== null && $existing->user_id !== $user->getKey()) {
             // Another account's purchase: the Play account is shared, or the token was copied.
-            return response()->json(['message' => 'That purchase belongs to another Basefall account.'], 409);
+            return response()->json(['message' => 'That purchase belongs to another account.'], 409);
         }
 
         try {
@@ -70,6 +70,10 @@ class GooglePlayController extends Controller
             'terms_version' => (string) Config::get('legal.terms_version', ''),
         ]);
 
+        if ($purchase->user_id === null) {
+            // Bought on an account since closed: it's this player's now.
+            PlayTime::claim($purchase, $user);
+        }
         if ($purchase->status === Purchase::PENDING) {
             PlayTime::fulfil($purchase);
         }

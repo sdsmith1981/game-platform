@@ -117,3 +117,17 @@ test('the Play Developer API is called as the service account', function () {
     // The access token is asked for once and kept.
     Http::assertSentCount(4);
 });
+
+test('a Google Play purchase from a closed account can be claimed by a new one', function () {
+    $this->mock(GooglePlayBilling::class)->shouldReceive('purchase')->andReturn(playPurchase(['acknowledged' => true]));
+    $old = player();
+    $this->actingAs($old)->postJson(route('play-billing.purchases'), ['product' => 'full_game', 'purchase_token' => 'tok-1'])->assertOk();
+    $old->delete();
+
+    $new = player();
+    $this->actingAs($new)->postJson(route('play-billing.purchases'), ['product' => 'full_game', 'purchase_token' => 'tok-1'])
+        ->assertOk()
+        ->assertJson(['fullGame' => true]);
+
+    expect(Purchase::sole()->user_id)->toBe($new->id);
+});

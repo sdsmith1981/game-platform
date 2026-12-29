@@ -14,6 +14,8 @@
         </include>
     </source>
     <php>
+        <!-- The capped-body test unzips tens of megabytes. -->
+        <ini name="memory_limit" value="512M"/>
         <env name="APP_ENV" value="testing"/>
         <env name="APP_KEY" value="base64:2fl+Ktvkfl+Fuz4Qp/A75G2RTiWVA/ZoKZvp6fiiM10="/>
     </php>
