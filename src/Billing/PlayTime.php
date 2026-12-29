@@ -129,22 +129,18 @@ final class PlayTime
                 return false;
             }
 
-            $player = Platform::userModel()::query()->lockForUpdate()->findOrFail($locked->user_id);
-            if (! $player instanceof Player) {
-                throw new \LogicException('The user model must implement '.Player::class.'.');
+            $player = self::lockedPlayer($locked);
+            if ($player === null) {
+                // The account was closed before the payment came through: keep the record, give nothing.
+                $locked->update(['status' => Purchase::PAID, 'paid_at' => now()]);
+                $purchase->refresh();
+
+                return false;
             }
-            $product = Config::array("billing.products.{$locked->product}");
 
             $first = ! $player->purchases()->where('status', Purchase::PAID)->exists();
             $usedSeconds = $player->playSecondsUsed();
-            if ((bool) ($product['unlocks'] ?? false)) {
-                if ($player->fullGameAt() === null) {
-                    $player->setAttribute('full_game_at', now());
-                }
-            } else {
-                $player->setAttribute('play_seconds_bought', $player->playSecondsBought() + (int) ($product['seconds'] ?? 0));
-            }
-            $player->save();
+            self::give($player, $locked);
 
             $locked->update(['status' => Purchase::PAID, 'paid_at' => now()]);
             $purchase->refresh();
@@ -178,12 +174,15 @@ final class PlayTime
                 return false;
             }
 
-            $player = Platform::userModel()::query()->lockForUpdate()->findOrFail($locked->user_id);
-            if (! $player instanceof Player) {
-                throw new \LogicException('The user model must implement '.Player::class.'.');
-            }
-
             $locked->update(['status' => Purchase::REFUNDED, 'refunded_at' => now()]);
+
+            $player = self::lockedPlayer($locked);
+            if ($player === null) {
+                // The account is closed: there's nothing to take back.
+                $purchase->refresh();
+
+                return true;
+            }
 
             if ($locked->unlocks()) {
                 $stillOwned = $player->purchases()->where('status', Purchase::PAID)->get()
@@ -203,8 +202,64 @@ final class PlayTime
     }
 
     /**
-     * What's on sale, for buying forms. `googlePlayId` is the product's id in Play Console,
-     * for buying it in the Android app.
+     * Give a paid purchase whose account was closed to the player now claiming it (the
+     * same Google Play account, signed in to a new account here, say).
+     */
+    public static function claim(Purchase $purchase, Model&Player $player): bool
+    {
+        return DB::transaction(function () use ($purchase, $player): bool {
+            /** @var Purchase $locked */
+            $locked = Purchase::query()->lockForUpdate()->findOrFail($purchase->id);
+            if ($locked->user_id !== null) {
+                return false;
+            }
+
+            $locked->update(['user_id' => $player->getKey()]);
+            if ($locked->status === Purchase::PAID) {
+                $fresh = self::lockedPlayer($locked);
+                if ($fresh !== null) {
+                    self::give($fresh, $locked);
+                }
+            }
+            $purchase->refresh();
+
+            return true;
+        });
+    }
+
+    /** The purchase's player, locked for the transaction, or null if the account has been closed. */
+    private static function lockedPlayer(Purchase $purchase): (Model&Player)|null
+    {
+        if ($purchase->user_id === null) {
+            return null;
+        }
+
+        $player = Platform::userModel()::query()->lockForUpdate()->find($purchase->user_id);
+        if ($player !== null && ! $player instanceof Player) {
+            throw new \LogicException('The user model must implement '.Player::class.'.');
+        }
+
+        return $player;
+    }
+
+    /** Add what the purchase bought to the player, and save them. */
+    private static function give(Model&Player $player, Purchase $purchase): void
+    {
+        $product = Config::array("billing.products.{$purchase->product}");
+        if ((bool) ($product['unlocks'] ?? false)) {
+            if ($player->fullGameAt() === null) {
+                $player->setAttribute('full_game_at', now());
+            }
+        } else {
+            $player->setAttribute('play_seconds_bought', $player->playSecondsBought() + (int) ($product['seconds'] ?? 0));
+        }
+        $player->save();
+    }
+
+    /**
+     * What's on sale, for buying forms: every product but the retired ones, which can't be
+     * bought any more but still give what they say to a payment already under way.
+     * `googlePlayId` is the product's id in Play Console, for buying it in the Android app.
      *
      * @return list<array{id: string, name: string, description: string, price: int, unlocks: bool, googlePlayId: string|null}>
      */
@@ -213,6 +268,10 @@ final class PlayTime
         $products = [];
 
         foreach (Config::array('billing.products') as $id => $product) {
+            if ((bool) ($product['retired'] ?? false)) {
+                continue;
+            }
+
             $products[] = [
                 'id' => (string) $id,
                 'name' => (string) $product['name'],

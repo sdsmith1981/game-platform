@@ -354,3 +354,61 @@ test('a refund of play-time takes the time back', function () {
 
     expect($user->refresh()->play_seconds_bought)->toBe(0);
 });
+
+test('closing an account keeps its payment records, with no player', function () {
+    $user = player();
+    $purchase = purchase($user, 'full_game');
+    PlayTime::fulfil($purchase);
+
+    $user->delete();
+
+    expect($purchase->refresh()->user_id)->toBeNull()
+        ->and($purchase->status)->toBe(Purchase::PAID)
+        ->and($purchase->amount)->toBe(299);
+});
+
+test('a payment or refund for a closed account is recorded, with nothing to give or take', function () {
+    Event::fake([PurchaseFulfilled::class]);
+    $user = player();
+    $pending = purchase($user, 'full_game', 'cs_late');
+    $paid = purchase($user, 'full_game', 'cs_paid');
+    PlayTime::fulfil($paid);
+    $user->delete();
+
+    expect(PlayTime::fulfil($pending->refresh()))->toBeFalse()
+        ->and($pending->refresh()->status)->toBe(Purchase::PAID)
+        ->and(PlayTime::revoke($paid->refresh()))->toBeTrue()
+        ->and($paid->refresh()->status)->toBe(Purchase::REFUNDED);
+    Event::assertDispatchedTimes(PurchaseFulfilled::class, 1);
+});
+
+test("closed accounts' payment records are pruned after six years, others are kept", function () {
+    $closed = player();
+    $old = purchase($closed, 'full_game', 'cs_old');
+    $recent = purchase($closed, 'full_game', 'cs_recent');
+    $closed->delete();
+    $kept = purchase(player(), 'full_game', 'cs_kept');
+    Purchase::query()->whereKey([$old->id, $kept->id])->update(['created_at' => now()->subYears(6)->subDay()]);
+
+    $this->artisan('model:prune', ['--model' => [Purchase::class]])->assertSuccessful();
+
+    expect(Purchase::query()->pluck('id')->sort()->values()->all())->toBe(collect([$recent->id, $kept->id])->sort()->values()->all());
+});
+
+test('a retired product is off sale, but a payment under way still gives it', function () {
+    $user = player();
+    $purchase = purchase($user, 'month');
+    // Sold as play-time before; now anyone who bought it gets the full game.
+    config(['billing.products.month' => ['name' => '30 days of play-time', 'description' => 'A month.', 'price' => 1000, 'unlocks' => true, 'retired' => true]]);
+    $this->mock(StripeCheckout::class)->shouldNotReceive('create');
+
+    expect(array_column(PlayTime::products(), 'id'))->toBe(['day', 'full_game']);
+    $this->actingAs($user)
+        ->post(route('checkout.store'), ['product' => 'month', 'terms' => true, 'start_now' => true])
+        ->assertSessionHasErrors('product');
+
+    expect(PlayTime::fulfil($purchase))->toBeTrue()
+        ->and(PlayTime::ownsFullGame($user->refresh()))->toBeTrue()
+        ->and(PlayTime::revoke($purchase->refresh()))->toBeTrue()
+        ->and(PlayTime::ownsFullGame($user->refresh()))->toBeFalse();
+});
